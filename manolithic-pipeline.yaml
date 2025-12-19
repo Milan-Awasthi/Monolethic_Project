@@ -1,0 +1,149 @@
+trigger:
+  branches:
+    include:
+      - main
+      - features
+
+pool:
+  name: jay
+
+variables:
+  working-path: $(System.DefaultWorkingDirectory)/Dev
+
+parameters:
+  - name: environments
+    displayName: Env
+    type: string
+    default: dev
+    values:
+      - dev
+      - qa
+      - prod
+
+stages:
+# ---------------- Stage 1: Terraform Init + Plan ----------------
+- stage: TerraformInitPlan
+  displayName: "Terraform Init & Plan"
+  jobs:
+    - job: TerraformInitPlanJob
+      displayName: "Terraform Init & Plan Job"
+      pool:
+        name: jay
+      steps:
+        - task: TerraformInstaller@1
+          inputs:
+            terraformVersion: 'latest'
+
+        - task: TerraformTask@5
+          displayName: 'Terraform Init'
+          inputs:
+            provider: 'azurerm'
+            command: 'init'
+            workingDirectory: '$(working-path)'
+            backendServiceArm: 'jay'
+            backendAzureRmResourceGroupName: 'Milan_rg'
+            backendAzureRmStorageAccountName: 'Milansa'
+            backendAzureRmContainerName: 'tfstate'
+            backendAzureRmKey: 'terraform.tfstate'
+
+        - task: PowerShell@2
+          continueOnError: true
+          displayName: Infra Cost Estimation
+          inputs:
+            targetType: 'inline'
+            script: |
+              Invoke-WebRequest https://github.com/infracost/infracost/releases/latest/download/infracost-windows-amd64.tar.gz -OutFile infracost.tar.gz
+              tar -xvf infracost.tar.gz
+              .\infracost.exe --version
+              .\infracost.exe auth login
+              .\infracost.exe breakdown --path $(working-path) --format table
+            
+
+        - task: TerraformTask@5
+          displayName: 'Terraform Plan'
+          inputs:
+            provider: 'azurerm'
+            command: 'plan'
+            workingDirectory: '$(working-path)'
+            environmentServiceNameAzureRM: 'jay'
+
+# ---------------- Stage 2: Security Scan (tfsec) ----------------
+- stage: SecurityScan
+  displayName: "Terraform Security Scan"
+  jobs:
+    - job: ScanningJob
+      displayName: "Scanning Terraform Code"
+      pool:
+        name: jay
+      steps:
+        - task: tfsec@1
+          inputs:
+            version: 'v1.26.0'
+            debug: true
+            dir: '$(working-path)'
+
+# ---------------- Stage 2a: checkov Scan (Checkov) ----------------
+- stage: SecurityScan1
+  displayName: "Terraform Security Scan"
+  jobs:
+    - job: ScanningJob
+      displayName: "Scanning Terraform Code with Checkov"
+      pool:
+        name: jay
+      steps:
+        - task: UsePythonVersion@0
+          continueOnError: true
+          inputs:
+            version: '3.12.0'
+        - script: |
+              pip install checkov
+          displayName: 'Install Checkov'
+        - script: |
+            checkov -d . --framework terraform
+          displayName: 'Run Checkov Scan'
+
+# ---------------- Stage 3: Manual Validation ----------------
+- stage: ManualValidation
+  displayName: "Manual Approval"
+  jobs:
+    - job: ManualValidationJob
+      displayName: "Manual Validation"
+      pool:
+        name: server
+      steps:
+        - task: ManualValidation@1
+          displayName: "Manual Validation"
+          inputs:
+            notifyUsers: '2007.Milan@gmail.com'
+            approvers: '2007.Milan@gmail.com'
+            instructions: 'Kindly Check & Approve'
+
+# ---------------- Stage 4: Terraform Apply ----------------
+- stage: TerraformApply
+  displayName: "Terraform Apply"
+  jobs:
+    - job: TerraformApplyJob
+      displayName: "Terraform Apply Job"
+      pool:
+        name: jay
+      steps:
+        - task: TerraformTask@5
+          displayName: 'Terraform Init'
+          inputs:
+            provider: 'azurerm'
+            command: 'init'
+            workingDirectory: '$(working-path)'
+            backendServiceArm: 'jay'
+            backendAzureRmResourceGroupName: 'Milan_rg'
+            backendAzureRmStorageAccountName: 'Milansa'
+            backendAzureRmContainerName: 'tfstate'
+            backendAzureRmKey: 'terraform.tfstate'
+
+        - task: TerraformTask@5
+          displayName: 'Terraform Apply'
+          inputs:
+            provider: 'azurerm'
+            command: 'apply'
+            workingDirectory: '$(working-path)'
+            commandOptions: '-auto-approve'
+            environmentServiceNameAzureRM: 'jay'
